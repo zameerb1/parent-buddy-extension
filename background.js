@@ -102,4 +102,75 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
   }
 });
 
+// === TIME TRACKING ===
+// Track active browsing time per domain, report to backend
+
+let isUserActive = true;
+let currentDomain = null;
+
+// Detect idle state (30 second threshold)
+chrome.idle.setDetectionInterval(30);
+chrome.idle.onStateChanged.addListener((state) => {
+  isUserActive = (state === 'active');
+  if (!isUserActive) {
+    currentDomain = null;
+  }
+  console.log('[ParentBuddy] Idle state:', state);
+});
+
+// Per-domain time accumulator: { "youtube.com": 15, "reddit.com": 8 } (seconds)
+let domainSeconds = {};
+
+function getDomain(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return null;
+  }
+}
+
+// Every 1 second: if user is active, add 1 second to the current active tab's domain
+setInterval(async () => {
+  if (!isUserActive) return;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (!tab || !tab.url || isInternal(tab.url)) {
+      currentDomain = null;
+      return;
+    }
+    const domain = getDomain(tab.url);
+    if (domain) {
+      currentDomain = domain;
+      domainSeconds[domain] = (domainSeconds[domain] || 0) + 1;
+    }
+  } catch {
+    // Window may be closed
+  }
+}, 1000);
+
+// Every 30 seconds: flush accumulated time to backend
+setInterval(async () => {
+  if (!BACKEND_URL) return;
+  const data = { ...domainSeconds };
+  const totalSeconds = Object.values(data).reduce((a, b) => a + b, 0);
+  if (totalSeconds === 0) return;
+
+  // Reset accumulator before sending
+  domainSeconds = {};
+
+  try {
+    await fetch(`${BACKEND_URL}/api/time`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: DEVICE_ID, domains: data })
+    });
+  } catch (e) {
+    // On failure, add the data back so it's not lost
+    for (const [domain, seconds] of Object.entries(data)) {
+      domainSeconds[domain] = (domainSeconds[domain] || 0) + seconds;
+    }
+    console.log('[ParentBuddy] Time sync error:', e.message);
+  }
+}, 30000);
+
 console.log('[ParentBuddy] Extension loaded');

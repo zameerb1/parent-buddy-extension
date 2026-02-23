@@ -10,9 +10,12 @@ Possible actions:
 - ALLOW_CHANNEL: channel_name
 - BLOCK_CHANNEL: channel_name
 - GET_WATCH_HISTORY: time_period (today, week, etc)
+- GET_SCREEN_TIME: time_period (today, week, etc)
 - GET_STATUS: no params
 - SET_STRICTNESS: level (strict, moderate, lenient)
 - UNKNOWN: if you can't understand
+
+Examples of GET_SCREEN_TIME triggers: "screen time", "how long has he been online", "time spent today", "what sites is he spending time on", "screen time this week"
 
 Respond with JSON only:
 {"action": "ACTION_NAME", "params": {...}}`;

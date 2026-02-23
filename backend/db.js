@@ -69,6 +69,29 @@ function initDb() {
     ON watch_history(device_id, watched_at)
   `);
 
+  // Create domain time tracking table
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS domain_time (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      device_id TEXT,
+      domain TEXT,
+      seconds INTEGER,
+      date TEXT,
+      updated_at INTEGER
+    )
+  `);
+
+  // Unique index: one row per device+domain+date
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_domain_time_unique
+    ON domain_time(device_id, domain, date)
+  `);
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_domain_time_device_date
+    ON domain_time(device_id, date)
+  `);
+
   // Create classification cache table
   db.exec(`
     CREATE TABLE IF NOT EXISTS classification_cache (
@@ -461,6 +484,90 @@ function getWatchStats(deviceId, since = null) {
 }
 
 /**
+ * Record browsing time for domains. Upserts seconds for each domain on today's date.
+ * @param {string} deviceId - The device identifier
+ * @param {Object} domains - Map of domain -> seconds (e.g. {"youtube.com": 15})
+ */
+function addDomainTime(deviceId, domains) {
+  const db = getDb();
+  const today = new Date().toISOString().slice(0, 10); // "YYYY-MM-DD"
+  const now = Date.now();
+
+  const stmt = db.prepare(`
+    INSERT INTO domain_time (device_id, domain, seconds, date, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(device_id, domain, date) DO UPDATE SET
+      seconds = seconds + excluded.seconds,
+      updated_at = excluded.updated_at
+  `);
+
+  const insertMany = db.transaction((entries) => {
+    for (const [domain, seconds] of entries) {
+      stmt.run(deviceId, domain, seconds, today, now);
+    }
+  });
+
+  insertMany(Object.entries(domains));
+}
+
+/**
+ * Get domain time for a device on a specific date
+ * @param {string} deviceId - The device identifier
+ * @param {string} [date] - Date string "YYYY-MM-DD", defaults to today
+ * @returns {Array} Array of {domain, seconds} sorted by seconds descending
+ */
+function getDomainTime(deviceId, date = null) {
+  const db = getDb();
+  const targetDate = date || new Date().toISOString().slice(0, 10);
+
+  const rows = db.prepare(`
+    SELECT domain, seconds FROM domain_time
+    WHERE device_id = ? AND date = ?
+    ORDER BY seconds DESC
+  `).all(deviceId, targetDate);
+
+  return rows.map(r => ({ domain: r.domain, seconds: r.seconds }));
+}
+
+/**
+ * Get total screen time for a device on a specific date
+ * @param {string} deviceId - The device identifier
+ * @param {string} [date] - Date string "YYYY-MM-DD", defaults to today
+ * @returns {number} Total seconds
+ */
+function getTotalScreenTime(deviceId, date = null) {
+  const db = getDb();
+  const targetDate = date || new Date().toISOString().slice(0, 10);
+
+  const row = db.prepare(`
+    SELECT COALESCE(SUM(seconds), 0) as total FROM domain_time
+    WHERE device_id = ? AND date = ?
+  `).get(deviceId, targetDate);
+
+  return row.total;
+}
+
+/**
+ * Get domain time for a date range
+ * @param {string} deviceId - The device identifier
+ * @param {string} startDate - Start date "YYYY-MM-DD"
+ * @param {string} endDate - End date "YYYY-MM-DD"
+ * @returns {Array} Array of {domain, seconds} aggregated across the range
+ */
+function getDomainTimeRange(deviceId, startDate, endDate) {
+  const db = getDb();
+
+  const rows = db.prepare(`
+    SELECT domain, SUM(seconds) as seconds FROM domain_time
+    WHERE device_id = ? AND date >= ? AND date <= ?
+    GROUP BY domain
+    ORDER BY seconds DESC
+  `).all(deviceId, startDate, endDate);
+
+  return rows.map(r => ({ domain: r.domain, seconds: r.seconds }));
+}
+
+/**
  * Close the database connection
  */
 function closeDb() {
@@ -484,5 +591,9 @@ module.exports = {
   logWatch,
   getWatchHistory,
   getWatchStats,
+  addDomainTime,
+  getDomainTime,
+  getTotalScreenTime,
+  getDomainTimeRange,
   closeDb
 };

@@ -206,6 +206,17 @@ async function handleGetStatus(chatId) {
     message += `\n📈 Today: ${stats.allowed} allowed, ${stats.blocked} blocked\n`;
   }
 
+  // Screen time summary
+  const todayDate = new Date().toISOString().slice(0, 10);
+  const totalSeconds = db.getTotalScreenTime(DEVICE_ID, todayDate);
+  if (totalSeconds > 0) {
+    const topDomains = db.getDomainTime(DEVICE_ID, todayDate).slice(0, 3);
+    message += `\n⏱ Screen time today: *${formatDuration(totalSeconds)}*\n`;
+    for (const d of topDomains) {
+      message += `   ${d.domain}: ${formatDuration(d.seconds)}\n`;
+    }
+  }
+
   await bot.sendMessage(chatId, message, { parse_mode: 'Markdown' });
 }
 
@@ -242,6 +253,77 @@ async function handleSetStrictness(chatId, params) {
 }
 
 /**
+ * Format seconds into a human-readable duration
+ * @param {number} totalSeconds - Total seconds
+ * @returns {string} Formatted string like "2h 15m" or "45m" or "30s"
+ */
+function formatDuration(totalSeconds) {
+  if (totalSeconds < 60) {
+    return `${totalSeconds}s`;
+  }
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  if (hours === 0) {
+    return `${minutes}m`;
+  }
+  if (minutes === 0) {
+    return `${hours}h`;
+  }
+  return `${hours}h ${minutes}m`;
+}
+
+/**
+ * Handle GET_SCREEN_TIME action
+ */
+async function handleGetScreenTime(chatId, params) {
+  const period = params.time_period || 'today';
+
+  let domains;
+  let totalSeconds;
+  let label;
+
+  if (period === 'today') {
+    const today = new Date().toISOString().slice(0, 10);
+    domains = db.getDomainTime(DEVICE_ID, today);
+    totalSeconds = db.getTotalScreenTime(DEVICE_ID, today);
+    label = 'Today';
+  } else if (period === 'week') {
+    const end = new Date().toISOString().slice(0, 10);
+    const start = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    domains = db.getDomainTimeRange(DEVICE_ID, start, end);
+    totalSeconds = domains.reduce((sum, d) => sum + d.seconds, 0);
+    label = 'This Week';
+  } else {
+    const today = new Date().toISOString().slice(0, 10);
+    domains = db.getDomainTime(DEVICE_ID, today);
+    totalSeconds = db.getTotalScreenTime(DEVICE_ID, today);
+    label = 'Today';
+  }
+
+  if (totalSeconds === 0) {
+    await bot.sendMessage(chatId, `⏱ No screen time recorded for ${label.toLowerCase()}.`);
+    return;
+  }
+
+  let message = `⏱ *Screen Time - ${label}*\n`;
+  message += `Total: *${formatDuration(totalSeconds)}*\n\n`;
+
+  const top = domains.slice(0, 10);
+  for (const entry of top) {
+    const pct = Math.round((entry.seconds / totalSeconds) * 100);
+    const bar = '█'.repeat(Math.max(1, Math.round(pct / 5))) + '░'.repeat(Math.max(0, 20 - Math.round(pct / 5)));
+    message += `*${entry.domain}*\n`;
+    message += `${bar} ${formatDuration(entry.seconds)} (${pct}%)\n\n`;
+  }
+
+  if (domains.length > 10) {
+    message += `_...and ${domains.length - 10} more sites_\n`;
+  }
+
+  await bot.sendMessage(chatId, message, { parse_mode: 'Markdown' });
+}
+
+/**
  * Handle unknown/unrecognized commands
  */
 async function handleUnknown(chatId) {
@@ -252,6 +334,7 @@ async function handleUnknown(chatId) {
     "• \"block internet\"\n" +
     "• \"allow MrBeast channel\"\n" +
     "• \"what's being watched?\"\n" +
+    "• \"screen time today\" / \"screen time this week\"\n" +
     "• \"status\"\n" +
     "• \"be more strict\" / \"be more lenient\""
   );
@@ -301,6 +384,10 @@ function initBot() {
 
         case 'GET_WATCH_HISTORY':
           await handleGetWatchHistory(chatId, params || {});
+          break;
+
+        case 'GET_SCREEN_TIME':
+          await handleGetScreenTime(chatId, params || {});
           break;
 
         case 'GET_STATUS':

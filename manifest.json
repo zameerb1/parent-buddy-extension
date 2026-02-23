@@ -3,7 +3,7 @@
   "name": "SafeTab",
   "version": "1.0",
   "description": "Family-safe browsing and content filtering for children",
-  "permissions": ["storage", "tabs", "alarms", "webNavigation"],
+  "permissions": ["storage", "tabs", "alarms", "webNavigation", "idle"],
   "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js"
